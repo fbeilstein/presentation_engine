@@ -3,15 +3,148 @@ import { SlideAddons } from '../slides-addons.js?v=4';
 SlideAddons.registerBlockPlugin('static-diagram', (config, body) => {
     try {
         const diagramConfig = JSON.parse(body.trim());
-        const width = diagramConfig.width || 800;
-        const height = diagramConfig.height || 400;
 
-        let svgHtml = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet" style="width: 100%; height: auto; background: ${diagramConfig.background || 'transparent'}; font-family: 'Inter', system-ui, sans-serif;">\n`;
+        // Build a lookup map of node IDs to their bounding boxes
+        const nodeMap = {};
+        if (diagramConfig.nodes) {
+            diagramConfig.nodes.forEach(n => {
+                const w = n.width || 120;
+                const h = n.height || 40;
+                const x = n.x || 0;
+                const y = n.y || 0;
+                nodeMap[n.id] = { x, y, w, h, cx: x + w / 2, cy: y + h / 2 };
+            });
+        }
 
-        // 1. Define Markers (Arrows)
+        /**
+         * Resolve a link endpoint. Accepts either:
+         *  - A string node ID → returns the center of that node (with edge clipping)
+         *  - An object {x, y} → returns it as-is
+         */
+        function resolveEndpoint(ref) {
+            if (typeof ref === 'string') {
+                const n = nodeMap[ref];
+                if (!n) return { x: 0, y: 0 };
+                return n;
+            }
+            return { x: ref.x || 0, y: ref.y || 0 };
+        }
+
+        /**
+         * Given two node bounding boxes, compute the connection points on their edges.
+         * The line goes from the border of 'src' to the border of 'dst'.
+         */
+        function edgePoints(srcRef, dstRef) {
+            const src = typeof srcRef === 'string' ? nodeMap[srcRef] : null;
+            const dst = typeof dstRef === 'string' ? nodeMap[dstRef] : null;
+
+            const sx = src ? src.cx : (srcRef.x || 0);
+            const sy = src ? src.cy : (srcRef.y || 0);
+            const dx = dst ? dst.cx : (dstRef.x || 0);
+            const dy = dst ? dst.cy : (dstRef.y || 0);
+
+            // Clip to rect border for source
+            let fromX = sx, fromY = sy;
+            if (src) {
+                const clip = clipToRect(sx, sy, dx, dy, src.w, src.h);
+                fromX = clip.x; fromY = clip.y;
+            }
+
+            // Clip to rect border for destination
+            let toX = dx, toY = dy;
+            if (dst) {
+                const clip = clipToRect(dx, dy, sx, sy, dst.w, dst.h);
+                toX = clip.x; toY = clip.y;
+            }
+
+            return { fromX, fromY, toX, toY };
+        }
+
+        /**
+         * Clip a line from (cx, cy) toward (tx, ty) to the border of a rectangle
+         * centered at (cx, cy) with dimensions w × h.
+         */
+        function clipToRect(cx, cy, tx, ty, w, h) {
+            const dx = tx - cx;
+            const dy = ty - cy;
+            if (dx === 0 && dy === 0) return { x: cx, y: cy };
+
+            const hw = w / 2;
+            const hh = h / 2;
+
+            let t = 1;
+            if (dx !== 0) t = Math.min(t, hw / Math.abs(dx));
+            if (dy !== 0) t = Math.min(t, hh / Math.abs(dy));
+
+            return { x: cx + dx * t, y: cy + dy * t };
+        }
+
+        /**
+         * Render a label that may contain newlines as multiple <tspan> lines, vertically centered.
+         */
+        function renderMultilineText(label, cx, cy, fill, fontSize, fontWeight) {
+            if (!label) return '';
+            const lines = String(label).split(/\r?\n|\\n/);
+            const fs = parseFloat(fontSize) || 14;
+            const lineHeight = fs * 1.35;
+            const totalH = lineHeight * lines.length;
+            const startY = cy - totalH / 2 + fs * 0.85;
+
+            let html = `<text x="${cx}" text-anchor="middle" fill="${fill}" font-size="${fs}px" font-weight="${fontWeight || '500'}">`;
+            lines.forEach((line, i) => {
+                html += `<tspan x="${cx}" y="${startY + i * lineHeight}">${line}</tspan>`;
+            });
+            html += `</text>\n`;
+            return html;
+        }
+
+        // Auto-calculate viewBox dimensions if not explicitly set
+        let minX = Infinity, minY = Infinity;
+        let maxX = -Infinity, maxY = -Infinity;
+
+        if (diagramConfig.nodes) {
+            diagramConfig.nodes.forEach(n => {
+                const x = n.x || 0;
+                const y = n.y || 0;
+                const w = n.width || 120;
+                const h = n.height || 40;
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x + w > maxX) maxX = x + w;
+                if (y + h > maxY) maxY = y + h;
+            });
+        }
+        if (diagramConfig.groups) {
+            diagramConfig.groups.forEach(g => {
+                if (g.x < minX) minX = g.x;
+                if (g.y < minY) minY = g.y;
+                if (g.x + g.width > maxX) maxX = g.x + g.width;
+                if (g.y + g.height + 30 > maxY) maxY = g.y + g.height + 30;
+            });
+        }
+
+        let vbX = 0, vbY = 0, vbW = 800, vbH = 400;
+        if (diagramConfig.width && diagramConfig.height) {
+            vbX = 0;
+            vbY = 0;
+            vbW = diagramConfig.width;
+            vbH = diagramConfig.height;
+        } else if (minX !== Infinity) {
+            const pad = 25;
+            vbX = Math.max(0, minX - pad);
+            vbY = Math.max(0, minY - pad);
+            vbW = (maxX + pad) - vbX;
+            vbH = (maxY + pad) - vbY;
+        }
+
+        let svgHtml = `<svg viewBox="${vbX} ${vbY} ${vbW} ${vbH}" preserveAspectRatio="xMidYMid meet" style="width: 100%; height: auto; background: ${diagramConfig.background || 'transparent'}; font-family: 'Inter', system-ui, sans-serif;">\n`;
+
+        // 1. Define Markers (Arrows) with unique ID
+        const markerId = 'arrowhead-' + Math.random().toString(36).substring(2, 9);
+        const linkColor = diagramConfig.linkColor || '#999';
         svgHtml += `<defs>
-            <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-                <polygon points="0 0, 10 3.5, 0 7" fill="${diagramConfig.linkColor || '#999'}" />
+            <marker id="${markerId}" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+                <polygon points="0 0, 10 3.5, 0 7" fill="${linkColor}" />
             </marker>
         </defs>\n`;
 
@@ -20,7 +153,7 @@ SlideAddons.registerBlockPlugin('static-diagram', (config, body) => {
             diagramConfig.groups.forEach(g => {
                 svgHtml += `<rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" fill="${g.fill || 'rgba(0,0,0,0.05)'}" stroke="${g.stroke || '#ccc'}" stroke-dasharray="${g.dashed ? '5,5' : 'none'}" rx="10" />\n`;
                 if (g.label) {
-                    svgHtml += `<text x="${g.x + g.width / 2}" y="${g.y + g.height + 25}" text-anchor="middle" fill="${g.color || '#444'}" font-size="13px" font-weight="bold">${g.label}</text>\n`;
+                    svgHtml += renderMultilineText(g.label, g.x + g.width / 2, g.y + g.height + 20, g.color || '#444', '13px', 'bold');
                 }
             });
         }
@@ -28,21 +161,39 @@ SlideAddons.registerBlockPlugin('static-diagram', (config, body) => {
         // 3. Render Links (Edges)
         if (diagramConfig.links) {
             diagramConfig.links.forEach(l => {
-                const pathStr = Array.isArray(l.path) 
-                    ? `M ${l.path[0].x} ${l.path[0].y} ` + l.path.slice(1).map(p => `L ${p.x} ${p.y}`).join(' ')
-                    : `M ${l.from.x} ${l.from.y} L ${l.to.x} ${l.to.y}`;
+                let pathStr;
+
+                if (Array.isArray(l.path)) {
+                    // Explicit path with coordinate waypoints
+                    pathStr = `M ${l.path[0].x} ${l.path[0].y} ` + l.path.slice(1).map(p => `L ${p.x} ${p.y}`).join(' ');
+                } else if (typeof l.from === 'string' || typeof l.to === 'string') {
+                    // String ID references → resolve to edge-clipped coordinates
+                    const pts = edgePoints(l.from, l.to);
+                    pathStr = `M ${pts.fromX} ${pts.fromY} L ${pts.toX} ${pts.toY}`;
+                } else {
+                    // Raw coordinate objects
+                    pathStr = `M ${l.from.x} ${l.from.y} L ${l.to.x} ${l.to.y}`;
+                }
 
                 let extraAttr = '';
                 if (l.dashed) extraAttr += 'stroke-dasharray="5,5" ';
-                if (l.arrow) extraAttr += 'marker-end="url(#arrowhead)" ';
+                const showArrow = l.arrow !== false;
+                if (showArrow) extraAttr += `marker-end="url(#${markerId})" `;
 
-                svgHtml += `<path d="${pathStr}" stroke="${diagramConfig.linkColor || '#999'}" stroke-width="2" fill="none" ${extraAttr}/>\n`;
+                svgHtml += `<path d="${pathStr}" stroke="${l.color || linkColor}" stroke-width="${l.width || 2}" fill="none" ${extraAttr}/>\n`;
 
-                if (l.label && Array.isArray(l.path) && l.path.length >= 2) {
-                    const p1 = l.path[0], p2 = l.path[1];
-                    const midX = (p1.x + p2.x) / 2;
-                    const midY = (p1.y + p2.y) / 2;
-                    svgHtml += `<text x="${midX}" y="${midY - 5}" text-anchor="middle" fill="#666" font-size="12px" background="white">${l.label}</text>\n`;
+                // Edge label
+                if (l.label) {
+                    let midX, midY;
+                    if (Array.isArray(l.path) && l.path.length >= 2) {
+                        midX = (l.path[0].x + l.path[1].x) / 2;
+                        midY = (l.path[0].y + l.path[1].y) / 2;
+                    } else {
+                        const pts = edgePoints(l.from, l.to);
+                        midX = (pts.fromX + pts.toX) / 2;
+                        midY = (pts.fromY + pts.toY) / 2;
+                    }
+                    svgHtml += `<text x="${midX}" y="${midY - 8}" text-anchor="middle" fill="#666" font-size="12px">${l.label}</text>\n`;
                 }
             });
         }
@@ -52,10 +203,23 @@ SlideAddons.registerBlockPlugin('static-diagram', (config, body) => {
             diagramConfig.nodes.forEach(n => {
                 const w = n.width || 120;
                 const h = n.height || 40;
-                const fill = n.fill || "#fff";
-                const stroke = n.stroke || "#333";
+                const x = n.x || 0;
+                const y = n.y || 0;
                 
-                svgHtml += `<g transform="translate(${n.x || 0}, ${n.y || 0})">\n`;
+                let fill = n.fill || "#fff";
+                let textColor = n.color || "#333";
+                let stroke = n.stroke || "#333";
+                
+                if (n.style) {
+                    const fillMatch = n.style.match(/fill:\s*([^;]+)/);
+                    const colorMatch = n.style.match(/color:\s*([^;]+)/);
+                    const strokeMatch = n.style.match(/stroke:\s*([^;]+)/);
+                    if (fillMatch) fill = fillMatch[1].trim();
+                    if (colorMatch) textColor = colorMatch[1].trim();
+                    if (strokeMatch) stroke = strokeMatch[1].trim();
+                }
+                
+                svgHtml += `<g transform="translate(${x}, ${y})">\n`;
                 
                 if (n.type === 'cylinder') {
                     const rx = w / 2;
@@ -68,7 +232,8 @@ SlideAddons.registerBlockPlugin('static-diagram', (config, body) => {
                     svgHtml += `<rect x="0" y="0" width="${w}" height="${h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="2" />\n`;
                 }
 
-                svgHtml += `<text x="${w/2}" y="${h/2 + 5}" text-anchor="middle" fill="${n.color || '#333'}" font-size="${n.fontSize || '14px'}" font-weight="500">${n.label}</text>\n`;
+                // Render label with multi-line support
+                svgHtml += renderMultilineText(n.label, w / 2, h / 2, textColor, n.fontSize || '14px', '500');
                 svgHtml += `</g>\n`;
             });
         }
@@ -85,3 +250,4 @@ SlideAddons.registerBlockPlugin('static-diagram', (config, body) => {
         return `<div style="color: #c62828;">Error rendering diagram.<br>${err.message}</div>`;
     }
 });
+

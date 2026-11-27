@@ -4,6 +4,7 @@ export class DocumentModel {
     constructor() {
         this.rootFile = null;
         this.fileCache = {}; // path -> content string
+        this._lastValidMergedMarkdown = "";
     }
 
     async loadRoot(path) {
@@ -76,12 +77,12 @@ export class DocumentModel {
         
         const modifiedFiles = new Set();
         changes.iterChangedRanges((fromA, toA, fromB, toB) => {
-            const matches = regionMap.regions.filter(r => r.from <= fromB && r.to >= fromB);
+            const matches = regionMap.regions.filter(r => r.from <= toB && r.to >= fromB);
             for (const match of matches) {
                 modifiedFiles.add(match.file);
             }
             if (oldRegionMap) {
-                const oldMatches = oldRegionMap.regions.filter(r => r.from <= fromA && r.to >= fromA);
+                const oldMatches = oldRegionMap.regions.filter(r => r.from <= toA && r.to >= fromA);
                 for (const match of oldMatches) {
                     modifiedFiles.add(match.file);
                 }
@@ -93,28 +94,15 @@ export class DocumentModel {
             const instances = regionMap.fileInstances.get(file);
             if (!instances || instances.length === 0) continue;
             
-            // We just need ONE instance to reconstruct the file.
-            // But wait, regions might be interleaved (html-preamble, include-directive, etc).
-            // Actually, instances[0] might just be ONE region (if the file has no includes).
-            // If the file HAS includes, it's split into multiple regions.
-            // We need to reassemble all regions belonging to this file, IN ORDER of localOffset.
-            
-            // Get all regions belonging to the FIRST instance (instanceIndex === 0) of this file.
-            // Not all regions have instanceIndex 0 if the file isn't included multiple times? 
-            // Wait, yes, instanceIndex 0 is the first occurrence.
             const firstInstanceRegions = instances.filter(r => r.instanceIndex === 0 || r.type === 'html-preamble' || r.type === 'html-postamble');
-            
-            // Sort them by localOffset
             firstInstanceRegions.sort((a, b) => a.localOffset - b.localOffset);
             
             let reconstructed = "";
-            let expectedStart = firstInstanceRegions.length > 0 ? firstInstanceRegions[0].from : 0;
             
             for (const r of firstInstanceRegions) {
-                // If there is a gap between expectedStart and r.from, and the previous region collapsed,
-                // it means text was orphaned (e.g. via undo). Absorb the gap if we are the parent!
-                // Wait, absorbing gaps might inline included files. We only absorb if it's an undo gap.
-                reconstructed += doc.sliceString(r.from, r.to);
+                if (r.to > r.from) {
+                    reconstructed += doc.sliceString(r.from, r.to);
+                }
                 
                 // Hack for Ctrl-Z on extract: if this region collapsed, and the next region has a gap,
                 // and this region was an include-directive, we absorb the gap.
@@ -123,7 +111,6 @@ export class DocumentModel {
                     if (nextRegion && nextRegion.from > r.to) {
                         reconstructed += doc.sliceString(r.to, nextRegion.from);
                     } else if (!nextRegion) {
-                        // Find the next region in the ENTIRE document
                         const globalIndex = regionMap.regions.indexOf(r);
                         let nextGlobal = null;
                         for (let j = globalIndex + 1; j < regionMap.regions.length; j++) {
@@ -149,11 +136,22 @@ export class DocumentModel {
     }
     
     getMergedMarkdown() {
-        const resolveContent = (path) => {
+        let htmlMalformed = false;
+        const resolveContent = (path, stack = new Set()) => {
+            if (stack.has(path)) return "";
+            const nextStack = new Set(stack);
+            nextStack.add(path);
+
             let content = this.fileCache[path] || "";
             if (path.endsWith('.html')) {
                 const match = content.match(/<script type="text\/markdown"[^>]*>([\s\S]*?)<\/script>/);
-                if (match) content = match[1];
+                if (match) {
+                    content = match[1];
+                } else {
+                    // Never leak raw HTML (including <script src="slides.js">) into slide preview
+                    htmlMalformed = true;
+                    return "";
+                }
             }
             
             const lines = content.split('\n');
@@ -163,7 +161,7 @@ export class DocumentModel {
                 const match = line.match(/^\s*!include\((.+)\)\s*$/);
                 if (match) {
                     const childPath = resolveIncludePath(path, match[1]);
-                    merged += resolveContent(childPath) + (i < lines.length - 1 ? '\n' : '');
+                    merged += resolveContent(childPath, nextStack) + (i < lines.length - 1 ? '\n' : '');
                 } else {
                     merged += line + (i < lines.length - 1 ? '\n' : '');
                 }
@@ -171,7 +169,12 @@ export class DocumentModel {
             return merged;
         };
         
-        return resolveContent(this.rootFile);
+        const result = resolveContent(this.rootFile);
+        if (htmlMalformed) {
+            return this._lastValidMergedMarkdown;
+        }
+        this._lastValidMergedMarkdown = result;
+        return result;
     }
     
     decompose() {

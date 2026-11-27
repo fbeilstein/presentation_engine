@@ -15,9 +15,12 @@ export function updateSlideDOM(slideElement, markdownString, options = {}) {
         SlideAddons.renderAll();
     }
     
-    // Execute script tags injected via innerHTML
+    // Execute inline addon script tags injected via innerHTML (never re-execute slides.js or markdown sources)
     const scripts = slideElement.querySelectorAll('script');
     scripts.forEach(oldScript => {
+        const type = (oldScript.getAttribute('type') || '').toLowerCase();
+        const src = oldScript.getAttribute('src') || '';
+        if (type === 'text/markdown' || src.includes('slides.js')) return;
         const newScript = document.createElement('script');
         Array.from(oldScript.attributes).forEach(attr => {
             newScript.setAttribute(attr.name, attr.value);

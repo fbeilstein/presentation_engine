@@ -290,90 +290,96 @@ async function extractToNewFile() {
     
     const outline = editorView.state.field(outlineField);
     const regionMap = editorView.state.field(regionMapField);
-    const sortedIdx = Array.from(selectedSlides).sort((a,b) => a-b);
-    const firstIdx = sortedIdx[0];
-    const firstSlide = outline[firstIdx];
-    
-    // Determine the parent file that owns these slides
+    const sortedIdx = Array.from(selectedSlides).sort((a, b) => a - b);
+    const firstSlide = outline[sortedIdx[0]];
+    const lastSlide = outline[sortedIdx[sortedIdx.length - 1]];
+    if (!firstSlide || !lastSlide) return;
+
+    // Ensure all selected slides belong to the same owning file
     const parentFile = firstSlide.file;
-    let basePath = parentFile ? parentFile.substring(0, parentFile.lastIndexOf('/')) : '';
+    const mixedFiles = sortedIdx.some(idx => outline[idx] && outline[idx].file !== parentFile);
+    if (mixedFiles) {
+        alert("Please select slides from a single file to extract.");
+        return;
+    }
+
+    let basePath = parentFile && parentFile.includes('/') ? parentFile.substring(0, parentFile.lastIndexOf('/')) : '';
     const { promptNewFile } = await import('./file-prompt.js');
     const newFilename = await promptNewFile("Enter new filename", "section.md", basePath);
     if (!newFilename) return;
     
     const { resolveIncludePath } = await import('./region-map.js');
-    const fullNewPath = resolveIncludePath(`${basePath}/dummy.md`, newFilename);
-    
-    // Grab the text of all selected slides
+    const fullNewPath = resolveIncludePath(parentFile, newFilename);
+
+    // Clamp deletion bounds strictly inside the owning region
+    let delFrom = firstSlide.from;
+    let delTo = lastSlide.to;
+    const ownerRegion = regionMap.regions.find(r =>
+        r.file === parentFile && r.from <= delFrom && r.to >= delFrom
+    );
+    if (ownerRegion) {
+        delFrom = Math.max(delFrom, ownerRegion.from);
+        delTo = Math.min(delTo, ownerRegion.to);
+    }
+
+    // Grab the text of all selected slides (cleanly bounded — never includes html-postamble)
     const extractedText = sortedIdx.map(idx => {
-        return editorView.state.doc.sliceString(outline[idx].from, outline[idx].to);
+        const s = outline[idx];
+        const sFrom = ownerRegion ? Math.max(s.from, ownerRegion.from) : s.from;
+        const sTo = ownerRegion ? Math.min(s.to, ownerRegion.to) : s.to;
+        return editorView.state.doc.sliceString(sFrom, sTo);
     }).join('\n---\n');
     
     // Save the new file to disk
     try {
-        await fetch(`/api/file`, {
+        const res = await fetch(`/api/file`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path: fullNewPath, content: extractedText })
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         initFileTree();
     } catch (err) {
         alert("Failed to save new file: " + err.message);
         return;
     }
     
-    // --- CALCULATE REPLACEMENT STRING ---
-    // We want to replace the selected slides with `!include(section.md)`.
-    // We must ensure the `!include` is properly separated by `---` from surrounding content
-    // in the editor document so it doesn't glue to adjacent slides.
-    
-    let docStr = editorView.state.doc.toString();
-    
-    // We will delete from the start of the first slide to the end of the last slide.
-    // Wait, what about the separators BETWEEN the selected slides? They are within the from/to range,
-    // so they will be deleted.
-    // What about the separator BEFORE the first slide?
-    let delFrom = firstSlide.from;
-    let delTo = outline[sortedIdx[sortedIdx.length - 1]].to;
-    
-    let beforeText = docStr.substring(0, delFrom);
-    let afterText = docStr.substring(delTo);
+    // Check surrounding text strictly inside the owning region (not across html-postamble)
+    const regionStart = ownerRegion ? ownerRegion.from : 0;
+    const regionEnd = ownerRegion ? ownerRegion.to : editorView.state.doc.length;
+    const beforeText = editorView.state.doc.sliceString(regionStart, delFrom);
+    const afterText = editorView.state.doc.sliceString(delTo, regionEnd);
     
     const includeDirective = `!include(${newFilename})\n`;
     let prefix = '';
     let suffix = '';
     
-    // Ensure we don't start mid-line
     if (beforeText.length > 0 && !beforeText.endsWith('\n')) {
         prefix += '\n';
     }
-    
-    // If there's content before us and it doesn't end with a slide separator, add one
     if (beforeText.trim().length > 0 && !beforeText.trimEnd().endsWith('---')) {
         prefix += '---\n';
     }
-    
-    // If there's content after us and it doesn't start with a slide separator, add one
     if (afterText.trim().length > 0 && !afterText.trimStart().startsWith('---')) {
         suffix += '---\n';
     }
     
     const replacementStr = prefix + includeDirective + suffix;
     
-    // Seed the cache with the new file so structural-detector doesn't need to fetch it
+    // Seed the cache with the new file so structural-detector can expand it immediately
     currentDocumentModel.fileCache[fullNewPath] = extractedText;
     
-    // --- DISPATCH STANDARD EDIT ---
-    // By dispatching a standard CodeMirror edit, applyChangesToCache will automatically
-    // update the parent file's cache. Then structural-detector will notice the new !include,
-    // rebuild the AST, and silently expand the slides. 
-    // If the user presses Ctrl-Z, it will perfectly revert the CodeMirror edit, which in turn
-    // automatically restores the parent file's cache!
-    
+    // Pass expandRegionAnnotation so replacing an entire parent region expands around
+    // the new !include(...) instead of inverting the region bounds, and syncAnnotation
+    // so syncFilter does not cancel the edit.
     editorView.dispatch({
         changes: { from: delFrom, to: delTo, insert: replacementStr },
         userEvent: "extract.to.new.file",
-        annotations: Transaction.addToHistory.of(true)
+        annotations: [
+            Transaction.addToHistory.of(true),
+            syncAnnotation.of(true),
+            expandRegionAnnotation.of(parentFile)
+        ]
     });
     
     selectedSlides.clear();

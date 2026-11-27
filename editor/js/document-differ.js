@@ -1,6 +1,7 @@
 import { DocumentModel } from './document-model.js';
 import { setRegionMap } from './region-map.js';
 import { syncAnnotation } from './sync-filter.js';
+import { structuralRebuildAnnotation } from './structural-detector.js';
 import { Transaction } from '@codemirror/state';
 import { computeChanges } from './diff-utils.js';
 
@@ -27,13 +28,17 @@ export async function initDocument(path, cmView) {
             effects: setRegionMap.of(map),
             annotations: [
                 syncAnnotation.of(true),
+                structuralRebuildAnnotation.of(true),
                 Transaction.addToHistory.of(false)
             ]
         });
     } else {
         cmView.dispatch({
             effects: setRegionMap.of(map),
-            annotations: syncAnnotation.of(true)
+            annotations: [
+                syncAnnotation.of(true),
+                structuralRebuildAnnotation.of(true)
+            ]
         });
     }
     
@@ -57,13 +62,17 @@ export async function initDocument(path, cmView) {
                             effects: setRegionMap.of(map),
                             annotations: [
                                 syncAnnotation.of(true),
+                                structuralRebuildAnnotation.of(true),
                                 Transaction.addToHistory.of(false)
                             ]
                         });
                     } else {
                         cmView.dispatch({
                             effects: setRegionMap.of(map),
-                            annotations: syncAnnotation.of(true)
+                            annotations: [
+                                syncAnnotation.of(true),
+                                structuralRebuildAnnotation.of(true)
+                            ]
                         });
                     }
                 } else {
@@ -96,13 +105,17 @@ export function handleEditorChange(cmView) {
                     effects: setRegionMap.of(map),
                     annotations: [
                         syncAnnotation.of(true),
+                        structuralRebuildAnnotation.of(true),
                         Transaction.addToHistory.of(false)
                     ]
                 });
             } else {
                 cmView.dispatch({
                     effects: setRegionMap.of(map),
-                    annotations: syncAnnotation.of(true)
+                    annotations: [
+                        syncAnnotation.of(true),
+                        structuralRebuildAnnotation.of(true)
+                    ]
                 });
             }
         }

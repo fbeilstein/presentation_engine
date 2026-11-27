@@ -30,58 +30,83 @@ export const regionMapField = StateField.define({
 
 export function remapRegions(map, tr) {
     const expandFile = tr.annotation(expandRegionAnnotation);
-    const newRegions = map.regions.map(r => {
-        let fromAssoc = 1;
-        let toAssoc = -1;
-        let expandFrom = false;
-        let expandTo = false;
-        
+    const regions = map.regions;
+
+    // Partition invariant: every interior boundary between regions[i] and regions[i+1]
+    // MUST use the SAME mapPos association on both sides so edits NEVER create unowned
+    // dead gaps (fromAssoc=+1, toAssoc=-1 on both sides) or overlapping regions.
+    const boundaryAssoc = new Array(regions.length + 1);
+    boundaryAssoc[0] = -1; // start of document stays at 0
+    boundaryAssoc[regions.length] = 1; // end of document expands with EOF inserts
+
+    for (let i = 0; i < regions.length - 1; i++) {
+        const left = regions[i];
+        const right = regions[i + 1];
         if (expandFile) {
-            if (r.file === expandFile) {
-                fromAssoc = -1;
-                toAssoc = 1;
-                expandFrom = true;
-                expandTo = true;
+            if (left.file === expandFile && right.file !== expandFile) {
+                boundaryAssoc[i + 1] = 1; // left (expanded file) owns boundary
+            } else if (right.file === expandFile && left.file !== expandFile) {
+                boundaryAssoc[i + 1] = -1; // right (expanded file) owns boundary
             } else {
-                fromAssoc = 1;
-                toAssoc = -1;
-                expandFrom = false;
-                expandTo = false;
+                boundaryAssoc[i + 1] = 1; // same file: left absorbs boundary inserts
             }
+        } else if (right.type === 'expanded-include' && left.type !== 'expanded-include') {
+            boundaryAssoc[i + 1] = -1; // start of expanded child owns boundary
+        } else if (left.type === 'expanded-include' && right.type !== 'expanded-include') {
+            boundaryAssoc[i + 1] = 1; // end of expanded child owns boundary
+        } else if (left.type === 'html-preamble') {
+            boundaryAssoc[i + 1] = -1; // markdown-content after <script> owns boundary
         } else {
-            if (r.type === 'expanded-include') {
-                fromAssoc = -1;
-                toAssoc = 1;
-                expandFrom = true;
-                expandTo = true;
-            } else {
-                fromAssoc = 1;
-                toAssoc = -1;
-                expandFrom = false;
-                expandTo = false;
-            }
+            // markdown-content | include-directive, markdown-content | html-postamble, etc.
+            boundaryAssoc[i + 1] = 1; // left region absorbs insertions cleanly
         }
-        
+    }
+
+    const newRegions = regions.map((r, idx) => {
+        const fromAssoc = boundaryAssoc[idx];
+        const toAssoc = boundaryAssoc[idx + 1];
+        const expandFrom = fromAssoc === -1;
+        const expandTo = toAssoc === 1;
+
         let newFrom = tr.changes.mapPos(r.from, fromAssoc);
         let newTo = tr.changes.mapPos(r.to, toAssoc);
-        
-        // Manual override for when an insertion coincides exactly with a deletion at the boundary
-        // mapPos doesn't expand because it maps to the start of the deletion.
+
+        // When an insertion coincides with a deletion right at an expanding boundary,
+        // ensure the expanding region absorbs the replacement cleanly without inverting.
         tr.changes.iterChanges((fromA, toA, fromB, toB) => {
-            if (expandFrom && r.from === toA) {
+            if (expandFrom && r.from === toA && r.to >= toA) {
                 newFrom = Math.min(newFrom, fromB);
             }
-            if (expandTo && r.to === fromA) {
+            if (expandTo && r.to === fromA && r.from <= fromA) {
+                newTo = Math.max(newTo, toB);
+            }
+            // If an explicit expandFile replaces this entire region [r.from, r.to], keep it covering [fromB, toB]
+            if (expandFile && r.file === expandFile && fromA <= r.from && toA >= r.to && r.from < r.to) {
+                newFrom = Math.min(newFrom, fromB);
                 newTo = Math.max(newTo, toB);
             }
         });
-        
+
+        if (newTo < newFrom) {
+            newTo = newFrom;
+        }
+
         return {
             ...r,
             from: newFrom,
             to: newTo
         };
     });
+
+    // Remap markdownRange cleanly too so outline-ast stays accurate between rebuilds
+    let newMarkdownRange = map.markdownRange;
+    if (map.markdownRange) {
+        const preambleIdx = regions.findIndex(r => r.type === 'html-preamble');
+        const postambleIdx = regions.findIndex(r => r.type === 'html-postamble');
+        const mf = preambleIdx !== -1 ? newRegions[preambleIdx].to : 0;
+        const mt = postambleIdx !== -1 ? newRegions[postambleIdx].from : tr.state.doc.length;
+        newMarkdownRange = { from: mf, to: Math.max(mf, mt) };
+    }
     
     const newFileInstances = new Map();
     for (const [file, instances] of map.fileInstances.entries()) {
@@ -98,6 +123,7 @@ export function remapRegions(map, tr) {
     return {
         ...map,
         regions: newRegions,
+        markdownRange: newMarkdownRange,
         fileInstances: newFileInstances
     };
 }
@@ -184,7 +210,7 @@ export function buildFlatTextAndRegionMap(fileCache, rootFile) {
             if (match) {
                 const childPath = resolveIncludePath(path, match[1]);
                 const childContent = fileCache[childPath];
-                if (childContent !== undefined && childContent !== null) {
+                if (childContent !== undefined && childContent !== null && !currentStack.includes(childPath)) {
                     // Close the markdown-content region before the include
                     map.regions.push({
                         from: currentRegionStart,

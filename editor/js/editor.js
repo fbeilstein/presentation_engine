@@ -198,8 +198,7 @@ export function initEditor() {
                 }
                 handleEditorChange(editorView);
                 pushCurrentSlide(false);
-            }
-            if (update.selectionSet) {
+            } else if (update.selectionSet) {
                 pushCurrentSlide(true);
             }
         })
@@ -220,7 +219,6 @@ export function initEditor() {
 
 export function loadFile(path, content) {
     currentFilePath = path;
-    lastKnownSlideCount = (content.replace(/\r/g, '').match(/^---$/gm) || []).length;
     
     editorView.setState(EditorState.create({
         doc: content,
@@ -293,10 +291,12 @@ window.addEventListener('message', (e) => {
             });
             if (currentFilePath && files.includes(currentFilePath)) {
                 select.value = currentFilePath;
-            } else {
+            } else if (!currentFilePath) {
                 let targetFile = files.find(f => f.endsWith('main.md')) || files.find(f => f.endsWith('.html')) || files[0];
-                select.value = targetFile;
-                loadFileFromServer(targetFile);
+                if (targetFile) {
+                    select.value = targetFile;
+                    loadFileFromServer(targetFile);
+                }
             }
             
             select.onchange = (ev) => {

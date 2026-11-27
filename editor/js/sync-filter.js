@@ -5,24 +5,52 @@ import { regionMapField } from './region-map.js';
 export const syncAnnotation = Annotation.define();
 
 function findEditedRegion(regionMap, changes) {
+    if (!regionMap || !regionMap.regions || regionMap.regions.length === 0) return null;
+
     let editedRegion = null;
-    let crosses = false;
+    let editedFile = null;
+    let spansMultipleRegionsSameFile = false;
+    let crossesFiles = false;
     
-    changes.iterChangedRanges((fromA, toA, fromB, toB) => {
-        // Find region that completely contains this change
-        const match = regionMap.regions.find(r => r.from <= fromA && r.to >= toA);
-        if (match) {
+    changes.iterChangedRanges((fromA, toA) => {
+        // 1. Prefer a single region that completely contains [fromA, toA]
+        const single = regionMap.regions.find(r => r.from <= fromA && r.to >= toA);
+        if (single) {
             if (!editedRegion) {
-                editedRegion = match;
-            } else if (editedRegion !== match) {
-                crosses = true; // Edits spanning multiple regions
+                editedRegion = single;
+                editedFile = single.file;
+            } else if (editedRegion !== single) {
+                if (single.file === editedFile) {
+                    spansMultipleRegionsSameFile = true;
+                } else {
+                    crossesFiles = true;
+                }
             }
-        } else {
-            crosses = true; // Edits outside any region or crossing bounds
+            return;
         }
+
+        // 2. Otherwise inspect all regions overlapped by [fromA, toA]
+        const touched = regionMap.regions.filter(r => r.to > fromA && r.from < toA);
+        if (touched.length === 0) {
+            crossesFiles = true;
+            return;
+        }
+        const files = new Set(touched.map(r => r.file));
+        if (files.size > 1) {
+            crossesFiles = true;
+            return;
+        }
+        const onlyFile = touched[0].file;
+        if (editedFile && editedFile !== onlyFile) {
+            crossesFiles = true;
+            return;
+        }
+        editedFile = onlyFile;
+        spansMultipleRegionsSameFile = true;
     });
     
-    if (crosses) return 'crosses';
+    if (crossesFiles) return 'crosses';
+    if (spansMultipleRegionsSameFile) return 'same-file-multi';
     return editedRegion;
 }
 
@@ -34,24 +62,18 @@ export const syncFilter = EditorState.transactionFilter.of((tr) => {
     
     const regionMap = tr.startState.field(regionMapField);
     
-    // 1. Identify which region the edit touches
+    // 1. Identify which region(s) the edit touches
     const editedRegion = findEditedRegion(regionMap, tr.changes);
-    if (!editedRegion) return tr;
+    if (!editedRegion || editedRegion === 'same-file-multi') return tr;
     
-    // 2. Check if edit crosses region boundaries -> REJECT
+    // 2. Only block edits that cross between DIFFERENT files
     if (editedRegion === 'crosses') {
-        return []; // Cancel the transaction
+        return []; // Cancel the cross-file transaction
     }
     
     // 3. Find sibling instances of the same file
     const siblings = regionMap.fileInstances.get(editedRegion.file);
     if (!siblings || siblings.length <= 1) return tr; // No duplicates, pass through
-    
-    // 4. Compute the NEW content of the edited file after the user's edit
-    // Find all regions in this specific instance of the file
-    // The siblings map contains ALL regions for this file (across all instances).
-    // We only want the siblings that map to the *exact same* region in another instance.
-    // We can match them by `localOffset` and `type`.
     
     const matchingSiblings = siblings.filter(s => 
         s.localOffset === editedRegion.localOffset && 
@@ -64,30 +86,33 @@ export const syncFilter = EditorState.transactionFilter.of((tr) => {
     // Compute the NEW content of this specific region
     let newContent = "";
     let cursor = editedRegion.from;
+    const originalChanges = [];
     
     tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+        const insStr = inserted.toString();
+        originalChanges.push({ from: fromA, to: toA, insert: insStr });
         if (fromA >= editedRegion.to || toA <= editedRegion.from) return; // Outside our region
         
         if (fromA > cursor) {
             newContent += tr.startState.doc.sliceString(cursor, fromA);
         }
-        newContent += inserted.toString();
+        newContent += insStr;
         cursor = toA;
     });
     if (cursor < editedRegion.to) {
         newContent += tr.startState.doc.sliceString(cursor, editedRegion.to);
     }
     
-    // 5. Wholesale-replace each sibling region with the new content
+    // Wholesale-replace each sibling region with the new content
     const siblingReplacements = matchingSiblings.map(sibling => ({
         from: sibling.from,
         to: sibling.to,
         insert: newContent
     }));
     
-    // 6. Return a single transaction
+    // Return a single valid CM6 ChangeSpec array
     return {
-        changes: [...tr.changes.toJSON(), ...siblingReplacements],
+        changes: [...originalChanges, ...siblingReplacements],
         annotations: syncAnnotation.of(true),
         userEvent: tr.annotation(Transaction.userEvent)
     };

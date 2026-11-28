@@ -137,7 +137,11 @@ SlideAddons.registerBlockPlugin('static-diagram', (config, body) => {
             vbH = (maxY + pad) - vbY;
         }
 
-        let svgHtml = `<svg viewBox="${vbX} ${vbY} ${vbW} ${vbH}" preserveAspectRatio="xMidYMid meet" style="width: 100%; height: auto; background: ${diagramConfig.background || 'transparent'}; font-family: 'Inter', system-ui, sans-serif;">\n`;
+        const parseDim = (val) => (!val || val === true) ? '' : (!isNaN(val) ? val + '%' : val);
+        const hasExplicitHeight = Boolean(config.kv.height && config.kv.height !== true);
+        const svgHeight = hasExplicitHeight ? '100%' : 'auto';
+
+        let svgHtml = `<svg viewBox="${vbX} ${vbY} ${vbW} ${vbH}" preserveAspectRatio="xMidYMid meet" style="width: 100%; height: ${svgHeight}; display: block; background: ${diagramConfig.background || 'transparent'}; font-family: 'Inter', system-ui, sans-serif;">\n`;
 
         // 1. Define Markers (Arrows) with unique ID
         const markerId = 'arrowhead-' + Math.random().toString(36).substring(2, 9);
@@ -240,8 +244,25 @@ SlideAddons.registerBlockPlugin('static-diagram', (config, body) => {
 
         svgHtml += `</svg>`;
 
-        let containerStyle = 'margin-top: 20px;';
-        if (config.css) containerStyle += ` ${config.css}`;
+        let containerStyle = '';
+        if (config.kv.left || config.kv.top || config.kv.absolute || config.kv.pos) {
+            containerStyle += 'position: absolute; ';
+            if (config.kv.left && config.kv.left !== true) containerStyle += `left: ${parseDim(config.kv.left)}; `;
+            if (config.kv.top && config.kv.top !== true) containerStyle += `top: ${parseDim(config.kv.top)}; `;
+            if (config.kv.width && config.kv.width !== true) containerStyle += `width: ${parseDim(config.kv.width)}; `;
+            if (hasExplicitHeight) containerStyle += `height: ${parseDim(config.kv.height)}; `;
+        } else {
+            containerStyle += 'margin-top: 20px; ';
+            if (config.kv.width && config.kv.width !== true) containerStyle += `width: ${parseDim(config.kv.width)}; `;
+            if (hasExplicitHeight) containerStyle += `height: ${parseDim(config.kv.height)}; `;
+
+            if (config.kv.center) {
+                containerStyle += 'margin-left: auto; margin-right: auto; ';
+            } else if (config.kv.right) {
+                containerStyle += 'margin-left: auto; margin-right: 0; ';
+            }
+        }
+        if (config.css) containerStyle += `${config.css}`;
         const classAttr = config.classes.length > 0 ? ` static-diagram-wrapper ${config.classes.join(' ')}` : ` static-diagram-wrapper`;
 
         return `<div class="${classAttr.trim()}" style="${containerStyle.trim()}">${svgHtml}</div>`;

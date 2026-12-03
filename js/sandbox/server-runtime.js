@@ -56,13 +56,15 @@ export class StatefulRuntime {
         try {
             // The wrapper returns the compiled handlers and the local scope
             const wrappedCode = `
+                const __machines = [];
                 ${this.automatSource}
                 ${this.code}
                 return {
                     onUp: typeof onUp === 'function' ? onUp : null,
                     onTimer: typeof onTimer === 'function' ? onTimer : null,
                     onMessage: typeof onMessage === 'function' ? onMessage : null,
-                    onDown: typeof onDown === 'function' ? onDown : null
+                    onDown: typeof onDown === 'function' ? onDown : null,
+                    __machines
                 };
             `;
             const factory = new Function('loadState', 'dumpState', 'sendMessage', 'broadcast', 'getRandom', 'serverId', 'allServerIds', 'config', wrappedCode);
@@ -93,7 +95,10 @@ export class StatefulRuntime {
         try {
             const handler = this.handlers[handlerName];
             if (typeof handler === 'function') {
+                const machines = this.handlers.__machines || [];
+                for (const m of machines) m._hydrate();
                 handler(arg);
+                for (const m of machines) m._persist();
             }
         } catch (e) {
             this.error = e.message || String(e);

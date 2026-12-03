@@ -270,7 +270,7 @@ The Machine is the persistent container. It holds shared data and the list of st
 | :--- | :--- |
 | `constructor()` | Set `this.states = [...]` and initialize shared fields |
 | `syncUI(s)` | Called during `_persist()`. Use to compute derived display fields (e.g., `this.current_leader`) |
-| `onUp()`, `onTimer(t)`, `onMessage(msg)` | Already implemented. Calls `_hydrate()` → delegates to Automat → calls `_persist()` |
+| `onUp()`, `onTimer(t)`, `onMessage(msg)`, `onDown()` | Already implemented as pure FSM dispatch. `StatefulRuntime` automatically hydrates the `Machine` once per boot/recovery *before* your handler runs and persists state *after* it finishes, so subclasses can safely override these methods and mutate `this.*` before or after `super.*()` |
 
 **How persistence works (`_persist`):**
 - All fields on `this` (except `states`, `_automat`, `_config`) are saved to `machineData`.

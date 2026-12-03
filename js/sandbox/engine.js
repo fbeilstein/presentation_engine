@@ -232,7 +232,7 @@ export class Engine {
                         from: msg.from,
                         sendTick: msg.sendTick,
                         arrivalTick: msg.arrivalTick,
-                        payload: msg.payload
+                        payload: msg.payload !== undefined ? JSON.parse(JSON.stringify(msg.payload)) : msg.payload
                     });
                     if (result.error) {
                         rt.currentState = { ...rt.currentState, __error__: result.error };

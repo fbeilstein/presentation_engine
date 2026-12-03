@@ -258,9 +258,13 @@ class Machine {
     this._config = config;
     this.states = [];
     this._automat = null;
+    if (typeof __machines !== 'undefined') __machines.push(this);
   }
 
   _hydrate() {
+    if (this._hydrated) return;
+    Object.defineProperty(this, '_hydrated', { value: true, enumerable: false, writable: true });
+
     const s = loadState();
     if (s.machineData) {
       for (const key in s.machineData) {
@@ -282,8 +286,15 @@ class Machine {
       stateObj.machine = this;
     }
 
-    if (isFresh && this._automat.current && this._automat.current.onEnter) {
-      this._automat.current.onEnter();
+    Object.defineProperty(this, '_needsInitialEnter', { value: isFresh, enumerable: false, writable: true });
+  }
+
+  _ensureEntered() {
+    if (this._needsInitialEnter) {
+      this._needsInitialEnter = false;
+      if (this._automat && this._automat.current && this._automat.current.onEnter) {
+        this._automat.current.onEnter();
+      }
     }
   }
 
@@ -309,30 +320,29 @@ class Machine {
   }
 
   onUp() {
-    this._hydrate();
+    if (!this._hydrated) this._hydrate();
+    this._ensureEntered();
     if (this._automat && this._automat.current && typeof this._automat.current.onUp === 'function') {
       this._automat.current.onUp();
     }
-    this._persist();
   }
 
   onTimer(t) {
-    this._hydrate();
+    if (!this._hydrated) this._hydrate();
+    this._ensureEntered();
     if (this._automat) this._automat.onTimer(t);
-    this._persist();
   }
 
   onMessage(msg) {
-    this._hydrate();
+    if (!this._hydrated) this._hydrate();
+    this._ensureEntered();
     if (this._automat) this._automat.onMessage(msg);
-    this._persist();
   }
 
   onDown() {
-    this._hydrate();
+    if (!this._hydrated) this._hydrate();
     if (this._automat && this._automat.current && typeof this._automat.current.onDown === 'function') {
       this._automat.current.onDown();
     }
-    this._persist();
   }
 }

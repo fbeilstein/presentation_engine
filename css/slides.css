@@ -149,7 +149,8 @@ html {
 /* Typography inside slides */
 .slide h1,
 .slide h2,
-.slide h3 {
+.slide h3,
+.slide h4 {
     font-family: var(--font-heading);
     color: var(--header-color);
     margin-top: 0;
@@ -171,6 +172,11 @@ html {
 .slide h3 {
     font-size: 1.8rem;
     margin-bottom: 8px;
+}
+
+.slide h4 {
+    font-size: 1.45rem;
+    margin-bottom: 6px;
 }
 
 .slide p,
